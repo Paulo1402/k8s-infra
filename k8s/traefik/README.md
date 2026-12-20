@@ -37,24 +37,46 @@ do not delete the live HelmChartConfig or AddOn as an adoption shortcut.
 ## Preview settings retained
 
 - Preserve the existing NodePorts: HTTP `30663`, HTTPS `32010`.
-- Set `service.spec.externalTrafficPolicy: Local` so the NodePort preserves the
-  Docker Nginx source address. Traefik must have a ready Pod on the receiving
-  node; the current plan assumes the existing single-node VPS cluster.
-- Trust HTTP forwarded headers only from `172.19.0.0/16`, the observed Docker
-  `proxy_network` subnet. This preserves `X-Forwarded-Proto: https` from the VPS
-  Nginx so Django does not enter an HTTPS redirect loop.
+- Set `service.spec.externalTrafficPolicy: Local` to avoid kube-proxy source
+  NAT. This does not disable Docker bridge masquerading. Traefik must have a
+  ready Pod on the receiving node; this plan assumes the single-node VPS.
+- Trust HTTP forwarded headers from `172.19.0.0/16`, the observed Docker proxy
+  subnet, and `10.42.0.1/32`, the verified source address after Docker masquerades
+  the Nginx-to-Traefik connection. This preserves `X-Forwarded-Proto: https`.
 - Preserve `failurePolicy: reinstall`.
 
-The chart values themselves are unchanged by this migration preparation.
-However, if those preview settings have not been activated yet, the first Argo
-sync applies them too. This is not guaranteed to be a metadata-only operation:
+If these preview settings have not been activated yet, the first Argo sync
+applies them too. This is not guaranteed to be a metadata-only operation:
 Traefik's arguments and Service policy change, and its Pod may roll out.
 
-Every container on the Docker subnet is within the forwarding-header trust
-boundary. Recheck addressing if that network is recreated. Do not enable
-`forwardedHeaders.insecure` or broaden trust to arbitrary clients/the cluster
-subnet to work around unexpected NAT. Keep NodePorts inaccessible publicly.
+Every container on the Docker subnet, plus host traffic and other traffic
+masqueraded to the trusted `10.42.0.1` address, is inside the forwarding-header
+trust boundary. The `/32` is not an identity check for Nginx alone. Keep
+NodePorts inaccessible publicly and keep the public Nginx overwriting client
+forwarding headers. Do not enable `forwardedHeaders.insecure` or trust the
+entire Pod subnet. Recheck observed source addresses if networking changes.
 VPS Nginx keeps public ports 80/443 throughout preview testing.
+
+### Redirect-loop diagnosis
+
+A read-only connection capture on `cni0` observed the Nginx request entering
+Traefik as `10.42.0.1 -> 10.42.0.185:8000`, despite Docker Nginx having address
+`172.19.0.3`. The Docker POSTROUTING rule masquerades traffic from
+`172.19.0.0/16` when it leaves that bridge. Kubernetes Local policy does not
+remove this separate Docker NAT step.
+
+With only the Docker subnet trusted, a request carrying
+`X-Forwarded-Proto: https` returned a same-URL 301 through the NodePort; the same
+request sent directly to the application sidecar returned 200. Traefik rejected
+the original HTTPS forwarding information because the actual peer was outside
+its trust list. Health and static routes still succeeded because they do not
+exercise Django's normal HTTPS redirect behavior.
+
+The narrowly scoped correction is the observed `10.42.0.1/32` entry, not trust
+for all `10.42.0.0/16` addresses. Publish the correction and manually sync only
+`traefik-config`; the Helm controller will update Traefik. Verify its rollout and
+then recheck the public page for a 200 response. This values change does not
+require a Django rollout. No live fix was applied during diagnosis.
 
 ## Ownership handover after explicit approval
 

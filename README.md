@@ -1,13 +1,15 @@
 # k8s-infra
 
-Shared cluster components for the VPS Kubernetes cluster. Components currently
-use plain YAML; Helm adoption is a future step.
+Shared cluster components for the VPS Kubernetes cluster. Components use plain
+YAML, including a HelmChartConfig for K3s's packaged Traefik chart.
 
 Application-specific manifests stay with their application repositories. In
 particular, Django and PostgreSQL remain in `portfolio_website/k8s`.
 
 ## Components
 
+- [Traefik](k8s/traefik/README.md): proposed customization of the existing K3s
+  ingress controller for the portfolio preview; not applied or registered.
 - [Sealed Secrets](k8s/sealed-secrets/README.md): pinned upstream controller,
   Argo CD bootstrap template, and a disposable learning exercise.
 - `k8s/ingress/argocd.yaml`: reserved for the future ingress migration. The
@@ -20,6 +22,9 @@ particular, Django and PostgreSQL remain in `portfolio_website/k8s`.
 argocd/
   sealed-secrets.yaml.example   # Set the actual repository URL before use
 k8s/
+  traefik/
+    traefik-config.yaml        # Existing K3s HelmChartConfig source; not applied
+    README.md
   sealed-secrets/
     controller.yaml            # Unmodified upstream release manifest
     README.md
@@ -28,14 +33,14 @@ k8s/
 helm/                          # Reserved for future work
 ```
 
-Point each Argo CD Application at its component directory, such as
-`k8s/sealed-secrets`. Do not point it at `k8s/` recursively: that would also
+For Argo-managed components, point each Application at its component directory,
+such as `k8s/sealed-secrets`. Traefik retains its existing K3s AddOn ownership;
+follow its component README instead of registering another Argo Application. Do not point it at `k8s/` recursively: that would also
 include ingress configuration that is not ready to deploy.
 
 Nothing in this repository is applied automatically. Register components with
 manual sync, review the Argo CD diff, and then perform a full component sync.
-This repository currently has no Git remote configured; configure and push the
-repository before attempting to register a Git-backed Application.
+Push the desired revision before attempting to register a Git-backed Application.
 
 Keep credentials and sealing-key backups outside Git. `.local/` is ignored for
 local work, but backups also need a protected copy outside the cluster and this

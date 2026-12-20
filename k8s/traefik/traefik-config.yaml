@@ -1,12 +1,14 @@
-# Source for the existing K3s-managed traefik-config.yaml.
+# Desired HelmChartConfig for Argo CD after the documented ownership handover.
 # Prepared locally only; do not apply or sync without explicit approval.
-# Keep one owner: merge into the existing K3s AddOn configuration rather than
-# separately managing this same HelmChartConfig through Argo CD.
+# Skip the existing K3s custom manifest before the first Argo sync.
+# K3s continues managing the packaged Traefik HelmChart and workloads.
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
   name: traefik
   namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
 spec:
   failurePolicy: reinstall
   valuesContent: |-

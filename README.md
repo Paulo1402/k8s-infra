@@ -8,8 +8,9 @@ particular, Django and PostgreSQL remain in `portfolio_website/k8s`.
 
 ## Components
 
-- [Traefik](k8s/traefik/README.md): proposed customization of the existing K3s
-  ingress controller for the portfolio preview; not applied or registered.
+- [Traefik](k8s/traefik/README.md): prepared Argo management of the existing
+  HelmChartConfig, with a documented K3s file-management handover; not applied
+  or registered. K3s retains the packaged chart and workloads.
 - [Sealed Secrets](k8s/sealed-secrets/README.md): pinned upstream controller,
   Argo CD bootstrap template, and a disposable learning exercise.
 - `k8s/ingress/argocd.yaml`: reserved for the future ingress migration. The
@@ -20,10 +21,11 @@ particular, Django and PostgreSQL remain in `portfolio_website/k8s`.
 
 ```text
 argocd/
+  traefik.yaml                 # Manual-sync bootstrap; handover required first
   sealed-secrets.yaml.example   # Set the actual repository URL before use
 k8s/
   traefik/
-    traefik-config.yaml        # Existing K3s HelmChartConfig source; not applied
+    traefik-config.yaml        # Desired Argo-managed values; handover required
     README.md
   sealed-secrets/
     controller.yaml            # Unmodified upstream release manifest
@@ -34,9 +36,11 @@ helm/                          # Reserved for future work
 ```
 
 For Argo-managed components, point each Application at its component directory,
-such as `k8s/sealed-secrets`. Traefik retains its existing K3s AddOn ownership;
-follow its component README instead of registering another Argo Application. Do not point it at `k8s/` recursively: that would also
-include ingress configuration that is not ready to deploy.
+such as `k8s/sealed-secrets` or `k8s/traefik`. Before registering Traefik, follow
+its component README to stop K3s from applying the custom values file. Argo
+then manages only the HelmChartConfig, while K3s keeps managing the chart.
+Do not point an Application at `k8s/` recursively: that would also include ingress
+configuration that is not ready to deploy.
 
 Nothing in this repository is applied automatically. Register components with
 manual sync, review the Argo CD diff, and then perform a full component sync.

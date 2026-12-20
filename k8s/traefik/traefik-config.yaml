@@ -15,15 +15,16 @@ spec:
     service:
       spec:
         type: NodePort
-        # Preserve Docker Nginx's source address for forwarded-header trust.
+        # Avoid kube-proxy SNAT; Docker may still masquerade bridged traffic.
         # This single-node plan requires a local, ready Traefik Pod.
         externalTrafficPolicy: Local
     ports:
       web:
         nodePort: 30663
         forwardedHeaders:
-          # Observed proxy_network subnet. Do not trust arbitrary Internet IPs.
+          # Proxy subnet plus the verified Docker-to-CNI masquerade address.
           trustedIPs:
             - 172.19.0.0/16
+            - 10.42.0.1/32
       websecure:
         nodePort: 32010

@@ -1,43 +1,201 @@
-# Traefik configuration
+# Traefik configuration managed through Argo CD
 
-`traefik-config.yaml` tracks the proposed configuration for the existing K3s
-Traefik installation. It is prepared locally only; nothing has been applied.
+Prepared locally only. No Application has been registered, no VPS file has been
+changed, and no resource has been applied or synced by this preparation.
 
-The resource is a `HelmChartConfig` named `traefik` in `kube-system`. It customizes
-K3s's packaged chart rather than installing another ingress controller.
+The desired resource remains `HelmChartConfig/traefik` in `kube-system`.
+`argocd/traefik.yaml` prepares a manually synced Application named
+`traefik-config`, watching only `k8s/traefik/traefik-config.yaml` on `main`.
 
-## Changes for the portfolio preview
+## Responsibilities
+
+```text
+Git: k8s-infra/k8s/traefik/traefik-config.yaml
+  -> Argo CD Application: traefik-config
+  -> HelmChartConfig: kube-system/traefik
+  -> K3s Helm controller + packaged HelmChart
+  -> Traefik Deployment, Service, and other chart resources
+```
+
+Argo manages the values resource only. It does not install another Traefik
+chart, manage the packaged HelmChart, or directly take over its workloads.
+Leave K3s's generated `traefik.yaml` and `traefik-crd.yaml` active and untouched.
+Do not disable Traefik in K3s or create skip files for those packaged manifests.
+
+Synchronization is manual. There is no automatic sync, self-healing, or
+application deletion finalizer. `Prune=false,Delete=false` on the values resource
+retains it during normal Argo pruning/application-deletion operations. These
+settings do not prevent direct Kubernetes deletion. `FailOnSharedResource=true`
+rejects a resource tracked by another Argo Application; it does not detect or
+stop K3s file-based reconciliation. The handover below is still required.
+
+The Application uses normal client-side apply, without force/replace or a
+server-side ownership takeover. It updates the existing resource in place.
+Keep existing K3s tracking metadata and AddOn records during this handover;
+do not delete the live HelmChartConfig or AddOn as an adoption shortcut.
+
+## Preview settings retained
 
 - Preserve the existing NodePorts: HTTP `30663`, HTTPS `32010`.
 - Set `service.spec.externalTrafficPolicy: Local` so the NodePort preserves the
   Docker Nginx source address. Traefik must have a ready Pod on the receiving
   node; the current plan assumes the existing single-node VPS cluster.
 - Trust HTTP forwarded headers only from `172.19.0.0/16`, the observed Docker
-  `proxy_network` subnet. This preserves the edge Nginx header
-  `X-Forwarded-Proto: https` so Django does not enter an HTTPS redirect loop.
-- Preserve the existing `failurePolicy: reinstall` setting.
+  `proxy_network` subnet. This preserves `X-Forwarded-Proto: https` from the VPS
+  Nginx so Django does not enter an HTTPS redirect loop.
+- Preserve `failurePolicy: reinstall`.
 
-All containers on that Docker subnet are within the forwarding-header trust
-boundary. Recheck addressing if the Docker network is recreated. Do not enable
-`forwardedHeaders.insecure` or broaden trust to arbitrary clients or the cluster
+The chart values themselves are unchanged by this migration preparation.
+However, if those preview settings have not been activated yet, the first Argo
+sync applies them too. This is not guaranteed to be a metadata-only operation:
+Traefik's arguments and Service policy change, and its Pod may roll out.
+
+Every container on the Docker subnet is within the forwarding-header trust
+boundary. Recheck addressing if that network is recreated. Do not enable
+`forwardedHeaders.insecure` or broaden trust to arbitrary clients/the cluster
 subnet to work around unexpected NAT. Keep NodePorts inaccessible publicly.
+VPS Nginx keeps public ports 80/443 throughout preview testing.
 
-## Ownership and later activation
+## Ownership handover after explicit approval
 
-The live HelmChartConfig is owned by the existing K3s AddOn `traefik-config`.
-After explicit approval, merge this source into the existing VPS file
-`/var/lib/rancher/k3s/server/manifests/traefik-config.yaml` through its owning
-workflow. Do not create a second controller owner for the same resource, edit
-the generated Traefik Deployment, or modify K3s's generated `traefik.yaml`.
-This component is not registered with Argo CD by this change.
+The existing custom file is
+`/var/lib/rancher/k3s/server/manifests/traefik-config.yaml`. K3s watches that
+file and applies it through the `traefik-config` AddOn. It must stop managing
+this custom values resource before Argo starts syncing it.
 
-Verify the rendered Traefik arguments and Service traffic policy, then confirm
-that requests from Docker Nginx preserve their HTTPS scheme. Existing Nginx
-continues to own public ports 80/443; this configuration keeps Traefik on its
-current NodePorts. Application Ingress and Django resources remain in the
-portfolio repository, and public virtual hosts/certificates remain in
-`nginx-proxy` during preview testing.
+This handover replaces the earlier preview instructions to copy new values into
+that watched file. Do not combine the old file-based activation with Argo sync.
 
-The Docker forwarded-header trust is temporary. Revisit it when VPS Nginx is
-retired and Traefik takes over public TLS. Revisit the Local traffic policy
-before adding nodes or changing where Traefik runs.
+The following commands are a future runbook, not actions performed during
+preparation. Do not execute them until deployment is authorized.
+
+### 1. Publish and review
+
+Commit/merge this change into `main` and ensure Argo can access the repository.
+The Application reads pushed Git, not this local checkout. Confirm its project,
+namespace, repository URL, and target revision suit the installation. Argo's
+AppProject/RBAC must permit a HelmChartConfig in `kube-system`.
+
+Before changing anything, inspect the live HelmChartConfig, existing AddOn,
+Traefik readiness, and current Service ports/policy. Check that another Argo
+Application does not already manage the values resource. Recheck the custom
+file path and inspect it for any additional resources: a skip file pauses the
+whole manifest file, not just this one resource.
+
+### 2. Back up the existing source and live resource
+
+On the VPS, keep the file backup outside K3s's watched manifests tree:
+
+```bash
+sudo install -d -m 700 /root/k3s-backups
+sudo cp -p /var/lib/rancher/k3s/server/manifests/traefik-config.yaml \
+  /root/k3s-backups/traefik-config.before-argo.yaml
+```
+
+From a machine with the intended kubeconfig, save the live resource separately
+for inspection/rollback. Keep the output outside Git:
+
+```bash
+mkdir -p .local/traefik-handover
+kubectl --context k3s-vps -n kube-system get helmchartconfig traefik -o yaml \
+  > .local/traefik-handover/live-before-argo.yaml
+```
+
+Use a fresh backup location on repeated migrations; do not overwrite the only
+known-good rollback copy.
+
+### 3. Stop custom-file reconciliation without deleting resources
+
+On the VPS:
+
+```bash
+sudo touch /var/lib/rancher/k3s/server/manifests/traefik-config.yaml.skip
+```
+
+The marker name must match the existing custom filename exactly. K3s documents
+that adding a `.skip` file after an AddOn exists leaves the AddOn and its
+resources intact while ignoring the source manifest. Keep the marker across
+reboots/provisioning. For additional server nodes, prevent another server copy
+from reconciling the same custom resource too.
+
+Do not create `traefik.yaml.skip`, delete the AddOn, or use `--disable=traefik`.
+Those are different operations and are not part of this configuration handover.
+Confirm the skip marker exists and no other provisioning process continues to
+apply the custom values before proceeding.
+
+### 4. Register the Application, review the diff, then manually sync
+
+From the repository root, after the previous steps:
+
+```bash
+kubectl --context k3s-vps apply -f argocd/traefik.yaml
+argocd app get traefik-config --hard-refresh
+argocd app diff traefik-config
+```
+
+Registration does not sync automatically. The desired-resource list must
+contain only `HelmChartConfig/traefik` in `kube-system`; it must not contain
+Traefik's Deployment, Service, HelmChart, CRDs, or application Ingress objects.
+Expect only the reviewed preview values, Argo tracking, and retention metadata.
+Do not force a sync if another Argo Application already tracks this resource.
+
+After reviewing the diff, perform a full manual sync in the Argo UI or CLI:
+
+```bash
+argocd app sync traefik-config
+```
+
+### 5. Verify the Helm controller and actual Traefik rollout
+
+```bash
+kubectl --context k3s-vps -n kube-system get helmchartconfig traefik -o yaml
+kubectl --context k3s-vps -n kube-system get helmchart traefik
+kubectl --context k3s-vps -n kube-system get jobs
+kubectl --context k3s-vps -n kube-system rollout status deployment/traefik
+kubectl --context k3s-vps -n kube-system get service traefik -o yaml
+kubectl --context k3s-vps -n kube-system get deployment traefik \
+  -o jsonpath='{.spec.template.spec.containers[0].args}'
+```
+
+Confirm NodePorts `30663`/`32010`, `externalTrafficPolicy: Local`, and the
+rendered `web.forwardedHeaders.trustedIPs` argument. Check Helm Job status/logs
+and readiness if reconciliation fails. Argo `Synced` proves the values resource
+matches Git; it does not prove the downstream Helm upgrade or Traefik rollout
+has completed. Keep preview activation paused until these checks pass.
+
+After the application Ingress is synced, test requests from Docker Nginx to
+Traefik and confirm the original HTTPS scheme is preserved. Certificate issuance
+and public preview Nginx forwarding remain separate activation steps in the
+`nginx-proxy` repository. None are triggered by creating this Application.
+
+## Future changes and rollback
+
+After handover, edit the HelmChartConfig in Git, review/merge, refresh Argo,
+and manually sync `traefik-config`. Do not copy new values into K3s's watched
+custom file; it stays skipped. Keep the packaged chart managed by K3s.
+
+For a bad values change, prefer reverting Git and manually syncing the previous
+known-good values. Reverting only this migration commit does not undo a Helm
+upgrade, and retention annotations intentionally prevent removing the values
+resource as a rollback mechanism.
+
+To return management to the VPS file after explicit rollback approval:
+
+1. Stop Argo management first by deleting the Application **non-cascading**
+   (`argocd app delete traefik-config --cascade=false`); keep the live
+   HelmChartConfig and Traefik installation intact.
+2. Restore the backed-up custom source while its `.skip` marker still exists.
+3. Apply that restored file explicitly to restore known-good values, verify the
+   Helm upgrade and Traefik readiness, then remove only the custom
+   `traefik-config.yaml.skip` marker to return future updates to K3s.
+4. Keep the Git/Application bootstrap state consistent with that rollback so a
+   later registration does not unexpectedly reclaim the resource.
+
+When retiring VPS Nginx, remove the temporary Docker forwarded-header trust and
+prepare Traefik's public exposure/TLS through this Git-managed values resource.
+Revisit the Local traffic policy before adding nodes or moving Traefik.
+
+References: [K3s watched manifests and skip files](https://docs.k3s.io/installation/packaged-components),
+[K3s HelmChartConfig](https://docs.k3s.io/add-ons/helm#customizing-packaged-components-with-helmchartconfig),
+[Argo sync options](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/),
+[Argo non-cascading deletion](https://argo-cd.readthedocs.io/en/stable/user-guide/app_deletion/).

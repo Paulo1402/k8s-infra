@@ -12,6 +12,14 @@ metadata:
 spec:
   failurePolicy: reinstall
   valuesContent: |-
+    providers:
+      kubernetesIngress:
+        # NodePort publishing has no node ExternalIP to report on this VPS.
+        publishedService:
+          enabled: false
+        ingressEndpoint:
+          # Public entry point currently served by the VPS Nginx.
+          ip: "82.25.71.48"
     service:
       spec:
         type: NodePort

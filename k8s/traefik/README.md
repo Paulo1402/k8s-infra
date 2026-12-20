@@ -78,6 +78,67 @@ for all `10.42.0.0/16` addresses. Publish the correction and manually sync only
 then recheck the public page for a 200 response. This values change does not
 require a Django rollout. No live fix was applied during diagnosis.
 
+## Ingress status publication
+
+The values explicitly publish the VPS public IPv4 address `82.25.71.48` through
+`providers.kubernetesIngress.ingressEndpoint.ip` and disable the chart's
+`publishedService` setting. This replaces Service/node-derived status publication;
+it does not disable the Kubernetes Service or change its NodePorts.
+
+The node currently classifies its public address as `InternalIP` and has no
+`ExternalIP`. Traefik's NodePort-based published-Service mode selects node
+ExternalIPs, leaving the Ingress's `status.loadBalancer.ingress` empty. Argo's
+built-in Ingress check requires an IP or hostname there, so portfolio can be
+`Synced` with a successful operation but remain `Progressing` in health.
+
+After activation, Traefik should publish:
+
+```yaml
+status:
+  loadBalancer:
+    ingress:
+      - ip: 82.25.71.48
+```
+
+This is shared status reporting for all Ingresses handled by this provider,
+not a portfolio-only health override. The address represents the public front
+door: VPS Nginx currently terminates public HTTPS and forwards to Traefik.
+Publishing it does not assign an address, create a load balancer, open ports,
+change DNS, move TLS termination, or verify application reachability. Keep the
+address current if the VPS/public endpoint changes. Tools such as ExternalDNS
+may consume published Ingress addresses if installed in the future.
+
+The change retains both NodePorts, Local traffic policy, forwarding-header
+trust, and Argo ownership/retention settings. Traefik may roll out because its
+provider arguments change; Django does not need a restart. The redirect-loop
+trust correction is a separate setting and remains in place.
+
+After this change is committed/merged and deployment is explicitly approved,
+refresh/review the `traefik-config` Argo Application, manually sync it, and verify
+its downstream Helm/Traefik rollout using the checks below. Confirm the rendered
+arguments include:
+
+```text
+--providers.kubernetesingress.ingressendpoint.ip=82.25.71.48
+```
+
+The old `--providers.kubernetesingress.ingressendpoint.publishedservice=...`
+argument must be absent. Then check status and refresh portfolio's health:
+
+```bash
+kubectl --context k3s-vps -n portfolio get ingress portfolio-preview \
+  -o jsonpath='{.status.loadBalancer.ingress}{"\n"}'
+argocd app get portfolio --hard-refresh
+```
+
+Argo should mark the Ingress healthy once the address is present. The overall
+Application becomes healthy if its other resources are healthy too. No
+portfolio re-sync or manual Ingress status patch is required. Continue testing
+the actual HTTPS endpoint separately; a populated status is not an HTTP probe.
+
+References: [Traefik Ingress status options](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress/),
+[Argo Ingress health check](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/#ingress).
+
 ## Ownership handover after explicit approval
 
 The existing custom file is
